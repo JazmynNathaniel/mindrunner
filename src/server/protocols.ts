@@ -27,8 +27,29 @@ const isPresser = (dish: Dish, role: string) =>
   (role === "ADMIN" ? "ADMIN" : "RECIPIENT") === presserRole(dish);
 
 const MAX_BYTES = 2 * 1024 * 1024; // post-shrink safety cap, well under Vercel's body limit
-const MIMES = new Set(["image/webp", "image/jpeg", "image/png"]);
 const VANISH_MS = 24 * 60 * 60 * 1000; // unsealed + unsaved = gone in a day
+
+/**
+ * Magic-byte sniff. The multipart-declared content-type is client-controlled;
+ * the first bytes of the payload are not. Whatever we store is re-served with
+ * this mime, so it is derived from the bytes and never from the claim.
+ */
+function sniffImageMime(b: Uint8Array): string | null {
+  if (b.length > 11 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+    return "image/png";
+  }
+  if (b.length > 2 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    b.length > 11 &&
+    b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && // "RIFF"
+    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50 // "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
 
 /**
  * The vanish clock's broom: delete unsealed selfies past the window that
@@ -117,14 +138,14 @@ export async function rescindDemand(dish: Dish, role: string): Promise<Protocols
  */
 export async function addSelfie(
   role: string,
-  mime: string,
   bytes: Uint8Array<ArrayBuffer>
 ): Promise<ProtocolsStateDTO> {
-  if (!MIMES.has(mime)) throw badRequest("unreadable image format. webp, jpeg or png only.");
   if (bytes.length === 0) throw badRequest("the image arrived empty.");
   if (bytes.length > MAX_BYTES) {
     throw badRequest("image too large. the shrink ray appears to have failed.");
   }
+  const mime = sniffImageMime(bytes);
+  if (!mime) throw badRequest("unreadable image format. webp, jpeg or png only.");
   const dish = dishOfRole(role);
   const open = await prisma.selfieDemand.findFirst({
     where: { dish, metAt: null },
