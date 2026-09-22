@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { uploadSelfie } from "@/lib/selfie";
 import { PlateRain } from "@/components/PlateRain";
-import type { Dish, DishStateDTO, ProtocolsStateDTO } from "@/lib/types";
+import type { Dish, DishStateDTO, ProtocolsStateDTO, SelfieMetaDTO } from "@/lib/types";
 
 const POLL_MS = 30_000;
 
@@ -119,6 +119,19 @@ export function ChickenProtocolsPanel({ role }: { role: "OWNER" | "RECIPIENT" })
     }
   }
 
+  async function save(id: string) {
+    try {
+      const res = await api<{ protocols: ProtocolsStateDTO }>(`/api/selfie/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ action: "save" }),
+      });
+      setState(res.protocols);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "save failed.");
+    }
+  }
+
   const mine: Dish = role === "OWNER" ? "HONEY" : "JERK";
 
   return (
@@ -146,6 +159,7 @@ export function ChickenProtocolsPanel({ role }: { role: "OWNER" | "RECIPIENT" })
               rescind={rescind}
               upload={upload}
               purge={purge}
+              save={save}
             />
           ))}
         </div>
@@ -157,9 +171,27 @@ export function ChickenProtocolsPanel({ role }: { role: "OWNER" | "RECIPIENT" })
         </p>
       )}
 
+      {state !== null && (
+        <p className="mt-3 text-xs text-faint">
+          unsaved faces vanish 24h after unsealing. [save] stops the clock — for both of you.
+        </p>
+      )}
+
       <PlateRain burst={rain.burst} dish={rain.dish} />
     </section>
   );
+}
+
+/** "SAVED BY JAZ" / "VANISHES IN 3H 12M" — one selfie's clock, as a label. */
+function clockLabel(s: SelfieMetaDTO): string {
+  if (s.vanishesAt === null) {
+    if (s.savedBy === null) return "SAVED";
+    return s.savedBy === "OWNER" ? "SAVED BY JAZ" : "SAVED BY HIM";
+  }
+  const min = Math.max(1, Math.ceil((new Date(s.vanishesAt).getTime() - Date.now()) / 60_000));
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h > 0 ? `VANISHES IN ${h}H ${m}M` : `VANISHES IN ${m}M`;
 }
 
 function DishSection({
@@ -171,6 +203,7 @@ function DishSection({
   rescind,
   upload,
   purge,
+  save,
 }: {
   d: DishStateDTO;
   isMe: boolean;
@@ -180,11 +213,16 @@ function DishSection({
   rescind: (dish: Dish) => Promise<void>;
   upload: (file: File) => Promise<void>;
   purge: (id: string) => Promise<void>;
+  save: (id: string) => Promise<void>;
 }) {
   const meta = DISH_META[d.dish];
   const fileRef = useRef<HTMLInputElement>(null);
   const demanded = d.demand !== null;
-  const canPurgeLatest = role === "OWNER" || isMe;
+  // purge rules mirror the server: the owner purges anything, he only his own
+  // face. saving is for everyone — the photo was already revealed to both.
+  const canPurge = role === "OWNER" || isMe;
+  const hero = d.unsealed[0] ?? null;
+  const older = d.unsealed.slice(1);
 
   function pickFile() {
     fileRef.current?.click();
@@ -197,7 +235,7 @@ function DishSection({
           {meta.title}
         </h3>
         <span className="text-xs tracking-widest text-faint">
-          STASH :: {d.stock} SEALED · {d.unsealedCount} UNSEALED
+          STASH :: {d.stock} SEALED · {d.unsealed.length} UNSEALED
         </span>
       </div>
       <p className="mt-1 text-xs text-dim">
@@ -222,17 +260,30 @@ function DishSection({
       )}
 
       {/* the most recent unsealed selfie */}
-      {d.latest && (
+      {hero && (
         <div className="mt-2">
           <p className="text-xs tracking-widest text-faint">
-            UNSEALED {new Date(d.latest.at).toLocaleString()}
-            {canPurgeLatest && (
+            UNSEALED {new Date(hero.at).toLocaleString()} ·{" "}
+            <span className={hero.vanishesAt ? "text-alert" : "glow-lime"}>{clockLabel(hero)}</span>
+            {hero.vanishesAt && (
               <>
                 {" "}
                 <button
                   type="button"
                   className="underline decoration-dotted hover:text-dim"
-                  onClick={() => void purge(d.latest!.id)}
+                  onClick={() => void save(hero.id)}
+                >
+                  [save]
+                </button>
+              </>
+            )}
+            {canPurge && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="underline decoration-dotted hover:text-dim"
+                  onClick={() => void purge(hero.id)}
                 >
                   [purge]
                 </button>
@@ -242,10 +293,56 @@ function DishSection({
           {/* authed same-origin route; next/image would proxy and cache it */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={`/api/selfie/${d.latest.id}`}
+            src={`/api/selfie/${hero.id}`}
             alt={`the ${d.dish.toLowerCase()} chicken`}
             className="mt-1 max-h-80 w-auto max-w-full rounded border border-grid"
           />
+        </div>
+      )}
+
+      {/* every other live unsealed face: saved keepers + those still on the clock */}
+      {older.length > 0 && (
+        <div className="mt-2">
+          <p className="text-xs tracking-widest text-faint">ARCHIVE ::</p>
+          <div className="mt-1 flex flex-wrap gap-2">
+            {older.map((s) => (
+              <figure key={s.id} className="max-w-32">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={`/api/selfie/${s.id}`}
+                  alt={`archived ${d.dish.toLowerCase()} chicken`}
+                  className="max-h-24 w-auto rounded border border-grid"
+                />
+                <figcaption className="mt-0.5 text-[10px] tracking-wider text-faint">
+                  <span className={s.vanishesAt ? "text-alert" : ""}>{clockLabel(s)}</span>
+                  {s.vanishesAt && (
+                    <>
+                      {" "}
+                      <button
+                        type="button"
+                        className="underline decoration-dotted hover:text-dim"
+                        onClick={() => void save(s.id)}
+                      >
+                        [save]
+                      </button>
+                    </>
+                  )}
+                  {canPurge && (
+                    <>
+                      {" "}
+                      <button
+                        type="button"
+                        className="underline decoration-dotted hover:text-dim"
+                        onClick={() => void purge(s.id)}
+                      >
+                        [purge]
+                      </button>
+                    </>
+                  )}
+                </figcaption>
+              </figure>
+            ))}
+          </div>
         </div>
       )}
 

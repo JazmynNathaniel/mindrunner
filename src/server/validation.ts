@@ -210,6 +210,10 @@ export const protocolAction = z.object({
 });
 export type ProtocolAction = z.infer<typeof protocolAction>;
 
+// Saving stops the 24h vanish clock on an unsealed selfie (either side may).
+export const selfieAction = z.object({ action: z.enum(["save"]) });
+export type SelfieAction = z.infer<typeof selfieAction>;
+
 export const vitalsAction = z
   .object({
     action: z.enum(["coolant", "uncoolant", "packet"]),

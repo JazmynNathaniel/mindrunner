@@ -202,7 +202,11 @@ model RecipientStatus {
 // the recipient. A Selfie is one image in a dish's stash; bytes live right
 // here in Postgres (client-downscaled webp/jpeg, ~300KB) and are served ONLY
 // through the authed /api/selfie/[id] route — never a public URL.
-// unsealedAt null = still sealed in the stash; set = revealed to the other side.
+// unsealedAt null = still sealed in the stash; set = revealed to the other
+// side, which also starts the VANISH CLOCK: an unsealed selfie is deleted 24h
+// after unsealing unless someone saves it. savedAt stops the clock (savedBy
+// records who pressed save; null savedBy with savedAt set = grandfathered by
+// the vanish-clock migration). Sealed stash stock never rots.
 model Selfie {
   id         String    @id @default(uuid())
   dish       String // "HONEY" | "JERK" (validated string, engine-portable)
@@ -210,6 +214,8 @@ model Selfie {
   bytes      Bytes
   createdAt  DateTime  @default(now())
   unsealedAt DateTime?
+  savedAt    DateTime? // vanish clock stopped — this face is a keeper
+  savedBy    String? // "OWNER" | "RECIPIENT" (validated string, engine-portable)
 
   @@index([dish, unsealedAt, createdAt])
 }

@@ -12,6 +12,9 @@ import type { Dish, DishStateDTO, ProtocolsStateDTO } from "@/lib/types";
  *     which serves UNSEALED images to authenticated sessions only
  *   - one open demand per dish; the presser may rescind it
  *   - purge: the owner purges anything; the recipient only his own face
+ *   - VANISH CLOCK: an unsealed selfie is deleted 24h after unsealing unless
+ *     either side saves it. Sealed stash stock never rots — the clock starts
+ *     at the reveal, so a demand-comply upload vanishes 24h after upload.
  */
 
 /** Whose face a role uploads (you are your own dish). */
@@ -25,28 +28,46 @@ const isPresser = (dish: Dish, role: string) =>
 
 const MAX_BYTES = 2 * 1024 * 1024; // post-shrink safety cap, well under Vercel's body limit
 const MIMES = new Set(["image/webp", "image/jpeg", "image/png"]);
+const VANISH_MS = 24 * 60 * 60 * 1000; // unsealed + unsaved = gone in a day
+
+/**
+ * The vanish clock's broom: delete unsealed selfies past the window that
+ * nobody saved. Runs lazily on every state read (the panel polls, so active
+ * use sweeps constantly) and from the daily cron so bytes never linger in
+ * Postgres on a quiet day. /api/selfie/[id] enforces the deadline on read
+ * regardless, so a stale id can never serve a vanished face.
+ */
+export async function sweepVanishedSelfies(): Promise<void> {
+  await prisma.selfie.deleteMany({
+    where: { savedAt: null, unsealedAt: { lt: new Date(Date.now() - VANISH_MS) } },
+  });
+}
 
 async function dishState(dish: Dish): Promise<DishStateDTO> {
-  const [stock, demand, latest, unsealedCount] = await Promise.all([
+  const [stock, demand, unsealed] = await Promise.all([
     prisma.selfie.count({ where: { dish, unsealedAt: null } }),
     prisma.selfieDemand.findFirst({ where: { dish, metAt: null }, orderBy: { createdAt: "asc" } }),
-    prisma.selfie.findFirst({
+    prisma.selfie.findMany({
       where: { dish, unsealedAt: { not: null } },
       orderBy: { unsealedAt: "desc" },
-      select: { id: true, unsealedAt: true },
+      select: { id: true, unsealedAt: true, savedAt: true, savedBy: true },
     }),
-    prisma.selfie.count({ where: { dish, unsealedAt: { not: null } } }),
   ]);
   return {
     dish,
     stock,
     demand: demand ? { id: demand.id, at: demand.createdAt.toISOString() } : null,
-    latest: latest ? { id: latest.id, at: latest.unsealedAt!.toISOString() } : null,
-    unsealedCount,
+    unsealed: unsealed.map((s) => ({
+      id: s.id,
+      at: s.unsealedAt!.toISOString(),
+      vanishesAt: s.savedAt ? null : new Date(s.unsealedAt!.getTime() + VANISH_MS).toISOString(),
+      savedBy: s.savedAt ? ((s.savedBy ?? null) as "OWNER" | "RECIPIENT" | null) : null,
+    })),
   };
 }
 
 export async function getProtocolsState(): Promise<ProtocolsStateDTO> {
+  await sweepVanishedSelfies();
   const [honey, jerk] = await Promise.all([dishState("HONEY"), dishState("JERK")]);
   return { honey, jerk };
 }
@@ -118,11 +139,39 @@ export async function addSelfie(
   return getProtocolsState();
 }
 
-/** Serve one UNSEALED selfie's bytes. Sealed stash items are nobody's to view. */
+/**
+ * Serve one UNSEALED selfie's bytes. Sealed stash items are nobody's to view,
+ * and a face past its vanish deadline is enforced-deleted right here — the
+ * lazy sweep may lag, but the bytes door never serves an expired photo.
+ */
 export async function getUnsealedSelfie(id: string) {
   const s = await prisma.selfie.findUnique({ where: { id } });
   if (!s || !s.unsealedAt) throw notFound("selfie");
+  if (!s.savedAt && s.unsealedAt.getTime() + VANISH_MS <= Date.now()) {
+    await prisma.selfie.delete({ where: { id } });
+    throw notFound("selfie");
+  }
   return { mime: s.mime, bytes: s.bytes };
+}
+
+/**
+ * Stop the vanish clock on an unsealed selfie. Either side may save — the
+ * photo was already revealed to both, so keeping it is not an escalation.
+ * Idempotent: a second save changes nothing (first saver keeps the credit).
+ */
+export async function saveSelfie(id: string, role: string): Promise<ProtocolsStateDTO> {
+  const s = await prisma.selfie.findUnique({
+    where: { id },
+    select: { unsealedAt: true, savedAt: true },
+  });
+  if (!s || !s.unsealedAt) throw notFound("selfie");
+  if (!s.savedAt) {
+    await prisma.selfie.update({
+      where: { id },
+      data: { savedAt: new Date(), savedBy: role === "ADMIN" ? "OWNER" : "RECIPIENT" },
+    });
+  }
+  return getProtocolsState();
 }
 
 export async function purgeSelfie(id: string, role: string): Promise<ProtocolsStateDTO> {

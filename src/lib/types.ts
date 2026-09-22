@@ -243,8 +243,23 @@ export const DISHES = ["HONEY", "JERK"] as const;
 export type Dish = (typeof DISHES)[number];
 
 /**
+ * Metadata for one live unsealed selfie (bytes ride the authed
+ * /api/selfie/[id] route). Exactly one of vanishesAt/saved-ness holds:
+ * vanishesAt set = the 24h clock is running; null = someone saved it.
+ */
+export type SelfieMetaDTO = {
+  id: string;
+  /** when it unsealed */
+  at: string;
+  /** when the vanish clock deletes it — null means saved, clock stopped */
+  vanishesAt: string | null;
+  /** who pressed save (null while unsaved, or when the migration grandfathered it) */
+  savedBy: "OWNER" | "RECIPIENT" | null;
+};
+
+/**
  * One dish's protocol state. Selfie images ride separately through the authed
- * /api/selfie/[id] route — this DTO only ever carries ids and counts.
+ * /api/selfie/[id] route — this DTO only ever carries ids and timestamps.
  */
 export type DishStateDTO = {
   dish: Dish;
@@ -252,10 +267,8 @@ export type DishStateDTO = {
   stock: number;
   /** open demand (the protocol was pressed while the stash was bare) */
   demand: { id: string; at: string } | null;
-  /** the most recently unsealed selfie (fetch via /api/selfie/[id]) */
-  latest: { id: string; at: string } | null;
-  /** total ever unsealed for this dish */
-  unsealedCount: number;
+  /** live unsealed selfies, newest first: saved ones + those still inside the vanish window */
+  unsealed: SelfieMetaDTO[];
 };
 
 export type ProtocolsStateDTO = {
