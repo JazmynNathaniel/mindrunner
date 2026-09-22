@@ -232,6 +232,32 @@ model SelfieDemand {
   @@index([dish, metAt])
 }
 
+// JAZ://JOURNAL — the owner's long-form entries, mirrored from a separate
+// static page (a markdown file in its own private repo; the sync lives in
+// src/server/journal.ts). One-way mirror: the file is the source of truth and
+// these rows are a cache — sync inserts, updates, and deletes to match it.
+// ADMIN-only at every API door; the recipient never sees these.
+model JournalEntry {
+  id        String   @id @default(uuid())
+  sourceKey String   @unique // "<YYYY-MM-DD>#<nn>": ordinal among that date's entries in file order
+  entryDate DateTime // the entry's dateline (heading date, midnight UTC)
+  title     String?
+  body      String
+  syncedAt  DateTime @updatedAt
+
+  @@index([entryDate])
+}
+
+// Singleton (id = 1): journal mirror bookkeeping — when the last sync ran and
+// how it went. lastError also carries the "unconfigured" notice until the
+// JOURNAL_* env vars exist.
+model JournalSyncState {
+  id         Int       @id @default(1)
+  lastSyncAt DateTime?
+  lastError  String?
+  entryCount Int       @default(0)
+}
+
 // Singleton (id = 1): owner-configurable scheduler settings.
 // Intervals are minutes. lifetimeMin = 0 means "visible until the next thought replaces it".
 model Settings {

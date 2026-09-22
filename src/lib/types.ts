@@ -238,6 +238,24 @@ export type NodeStatusDTO = {
   telemetryAt: string | null;
 };
 
+/** One mirrored journal entry (JAZ://JOURNAL — owner-only, never his). */
+export type JournalEntryDTO = {
+  id: string;
+  /** the entry's dateline, YYYY-MM-DD */
+  date: string;
+  title: string | null;
+  body: string;
+  syncedAt: string;
+};
+
+/** The journal mirror: entries newest-first plus sync bookkeeping. */
+export type JournalStateDTO = {
+  entries: JournalEntryDTO[];
+  lastSyncAt: string | null;
+  /** why the last sync failed — also carries the "unconfigured" notice */
+  lastError: string | null;
+};
+
 /** The two dishes. Each names a person: HONEY is the owner, JERK is the recipient. */
 export const DISHES = ["HONEY", "JERK"] as const;
 export type Dish = (typeof DISHES)[number];

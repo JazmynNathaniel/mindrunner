@@ -214,6 +214,10 @@ export type ProtocolAction = z.infer<typeof protocolAction>;
 export const selfieAction = z.object({ action: z.enum(["save"]) });
 export type SelfieAction = z.infer<typeof selfieAction>;
 
+// JAZ://JOURNAL: the owner's [sync now] — pull the entries page immediately.
+export const journalAction = z.object({ action: z.enum(["sync"]) });
+export type JournalAction = z.infer<typeof journalAction>;
+
 export const vitalsAction = z
   .object({
     action: z.enum(["coolant", "uncoolant", "packet"]),
